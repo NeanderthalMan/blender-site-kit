@@ -102,6 +102,9 @@ place to start.
 
 ## Versions
 
+- **v4** fixes the render half showing the scatter prototypes: every shot drew each one once at
+  the origin. Anything the build hides from render now stays hidden in every camera, with or
+  without a `hide` list. A v3 job runs on v4 unchanged once its `kit` version is raised.
 - **v3** adds scatter layers: trees, scrub, reeds, hulls and yard clutter (racks, stacked stone,
   fire pits), each kind one prototype instanced onto its points with Geometry Nodes, and each
   layer switched on or off in the spec. See `scatter` in [SPEC.md](SPEC.md). A v2 job runs on

@@ -43,7 +43,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-KIT_VERSION = 3
+KIT_VERSION = 4
 T0 = time.time()
 
 
@@ -1225,12 +1225,18 @@ def contact_sheet(paths, names, thumb_w=800):
     return path
 
 
+ALWAYS_HIDDEN = {ob.name for ob in scene.objects if ob.hide_render}   # recorded once, before any camera
+
+
 def hide_for(cam_spec):
     """A camera's optional ``hide``: object-name prefixes left out of its render only (a
     cutaway can drop the terrain and the sea to show what lies underground)."""
     pre = tuple(cam_spec.get("hide", ()))
     for ob in scene.objects:
-        ob.hide_render = bool(pre) and ob.name.startswith(pre)
+        if ob.name in ALWAYS_HIDDEN:        # hidden by the build (scatter prototypes): never shown
+            ob.hide_render = True
+        else:
+            ob.hide_render = bool(pre) and ob.name.startswith(pre)
 
 
 T_BUILT = time.time()
