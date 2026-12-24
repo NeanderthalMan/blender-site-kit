@@ -42,8 +42,202 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-KIT_VERSION = 1
+KIT_VERSION = 2
 T0 = time.time()
+
+
+# ── archetypes (pure Python: no bpy, no numpy; a test can exec this section alone) ────────
+# A fill class's ``shape`` names an archetype. Each is a template: vertices written as
+# (sx, ox, sy, oy, sz, oz), so that for a row with footprint w × d and height h the local point
+# is x = sx*w + ox (along the row's axis), y = sy*d + oy (across it), z = sz*h + oz (up from
+# z0). Faces wind counter-clockwise seen from outside. Each face has a material slot: 0 is the
+# class's ``material``, 1 is its ``material2`` (the roof, the awning's canopy, the dock's
+# piles), which defaults to ``material``. Buildings are open underneath; everything else is
+# closed.
+
+def _arch_box(p):
+    v = [(sx * .5, 0, sy * .5, 0, 0, 0) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    v += [(x, 0, y, 0, 1, 0) for x, _o, y, _p, _z, _q in v]
+    f = [(4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    return v, f, [1, 0, 0, 0, 0]
+
+
+def _arch_pyramid(p):
+    v = [(sx * .5, 0, sy * .5, 0, 0, 0) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    v.append((0, 0, 0, 0, 1, 0))
+    return v, [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)], [0, 0, 0, 0]
+
+
+def _ring(sx, ox, sy, oy, sz, oz):
+    """Four corners (-,-) (+,-) (+,+) (-,+) of a rectangle at one height."""
+    return [(a * sx, a * ox, b * sy, b * oy, sz, oz) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+
+def _walls(lo, hi):
+    """Quads between two corner rings (indices of four vertices each), facing out."""
+    return [(lo[k], lo[(k + 1) % 4], hi[(k + 1) % 4], hi[k]) for k in range(4)]
+
+
+def _inner_walls(lo, hi):
+    """Quads between two corner rings, facing in (a court, a roof well)."""
+    return [(lo[(k + 1) % 4], lo[k], hi[k], hi[(k + 1) % 4]) for k in range(4)]
+
+
+def _band(outer, inner):
+    """The flat band between an outer and an inner ring of corners, facing up."""
+    return [(outer[k], outer[(k + 1) % 4], inner[(k + 1) % 4], inner[k]) for k in range(4)]
+
+
+def _gabled(p, hip):
+    eave = p.get("eave", 0.6)
+    ridge = p.get("ridge", 0.4) if hip else 1.0      # the ridge's share of the length w
+    v = _ring(.5, 0, .5, 0, 0, 0) + _ring(.5, 0, .5, 0, eave, 0)
+    v += [(-.5 * ridge, 0, 0, 0, 1, 0), (.5 * ridge, 0, 0, 0, 1, 0)]
+    f = _walls([0, 1, 2, 3], [4, 5, 6, 7])
+    f += [(5, 6, 9), (7, 4, 8), (4, 5, 9, 8), (6, 7, 8, 9)]
+    end = 1 if hip else 0                            # a hip end is roof; a gable end is wall
+    return v, f, [0, 0, 0, 0, end, end, 1, 1]
+
+
+def _arch_parapet(p):
+    t, ph = p.get("thick", 0.4), p.get("parapet", 0.9)
+    v = (_ring(.5, 0, .5, 0, 0, 0) + _ring(.5, 0, .5, 0, 1, 0)
+         + _ring(.5, -t, .5, -t, 1, 0) + _ring(.5, -t, .5, -t, 1, -ph))
+    o0, o1, i1, i0 = [0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]
+    f = _walls(o0, o1) + _band(o1, i1) + _inner_walls(i0, i1) + [tuple(i0)]
+    return v, f, [0] * 12 + [1]
+
+
+def _arch_courtyard(p):
+    if "wing" in p:                                  # wings of fixed depth in metres
+        wx, wy = (p["wing"], p["wing"]) if isinstance(p["wing"], (int, float)) else p["wing"]
+        inner = (.5, -wx, .5, -wy)
+    else:                                            # or a court that is a share of the plot
+        cx, cy = p.get("court", (0.5, 0.5))
+        inner = (.5 * cx, 0, .5 * cy, 0)
+    v = (_ring(.5, 0, .5, 0, 0, 0) + _ring(.5, 0, .5, 0, 1, 0)
+         + _ring(*inner, 0, 0) + _ring(*inner, 1, 0))
+    o0, o1, i0, i1 = [0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]
+    f = _walls(o0, o1) + _band(o1, i1) + _inner_walls(i0, i1)
+    return v, f, [0] * 4 + [1] * 4 + [0] * 4
+
+
+def _arch_stepped(p):
+    """Tiers of equal height, each inset by ``inset`` of the plot on every side; with
+    ``front_only`` they step back from the front (-d side) alone, a stair profile run along w."""
+    n, ins = int(p.get("steps", 3)), p.get("inset", 0.12)
+    if p.get("front_only"):
+        prof = [(-.5, 0.0)]                          # (y, z) up the stair, then down the back
+        for k in range(n):
+            prof += [(-.5 + k * ins, (k + 1) / n), (-.5 + (k + 1) * ins, (k + 1) / n)]
+        prof[-1] = (.5, 1.0)
+        prof.append((.5, 0.0))
+        m = len(prof)
+        v = [(-.5, 0, y, 0, z, 0) for y, z in prof] + [(.5, 0, y, 0, z, 0) for y, z in prof]
+        f = [tuple(range(m)), tuple(range(2 * m - 1, m - 1, -1))]     # the two stair ends
+        s = [0, 0]
+        for i in range(m - 1):                       # the treads (roof) and risers along w
+            f.append((m + i, m + i + 1, i + 1, i))
+            s.append(1 if prof[i][1] == prof[i + 1][1] else 0)
+        return v, f, s
+    v, f, s = [], [], []
+    prev = None
+    for k in range(n):
+        lo = len(v)
+        v += _ring(.5 - k * ins, 0, .5 - k * ins, 0, k / n, 0)
+        v += _ring(.5 - k * ins, 0, .5 - k * ins, 0, (k + 1) / n, 0)
+        foot, head = [lo, lo + 1, lo + 2, lo + 3], [lo + 4, lo + 5, lo + 6, lo + 7]
+        f += _walls(foot, head)
+        s += [0] * 4
+        if prev:                                     # the tread round this tier's foot
+            f += _band(prev, foot)
+            s += [1] * 4
+        prev = head
+    f.append(tuple(prev))
+    s.append(1)
+    return v, f, s
+
+
+def _arch_roundhouse(p):
+    n, eave, o = int(p.get("seg", 12)), p.get("eave", 0.45), p.get("overhang", 0.6)
+    cs = [(math.cos(2 * math.pi * k / n), math.sin(2 * math.pi * k / n)) for k in range(n)]
+    v = [(.5 * c, 0, .5 * s, 0, 0, 0) for c, s in cs]                    # 0..n-1 the wall foot
+    v += [(.5 * c, 0, .5 * s, 0, eave, 0) for c, s in cs]                # n..2n-1 the wall head
+    v += [(.5 * c, o * c, .5 * s, o * s, eave, -.5 * o) for c, s in cs]  # 2n..3n-1 the eave lip
+    v.append((0, 0, 0, 0, 1, 0))                                         # 3n the apex
+    f, sl = [], []
+    for k in range(n):
+        j = (k + 1) % n
+        f += [(k, j, n + j, n + k), (n + k, n + j, 2 * n + j, 2 * n + k), (2 * n + k, 2 * n + j, 3 * n)]
+        sl += [0, 1, 1]
+    return v, f, sl
+
+
+def _arch_leanto(p):
+    low = p.get("low", 0.55)                          # the front (-d side) wall's share of h
+    v = _ring(.5, 0, .5, 0, 0, 0)
+    v += [(-.5, 0, -.5, 0, low, 0), (.5, 0, -.5, 0, low, 0), (.5, 0, .5, 0, 1, 0), (-.5, 0, .5, 0, 1, 0)]
+    return v, [(4, 5, 6, 7)] + _walls([0, 1, 2, 3], [4, 5, 6, 7]), [1, 0, 0, 0, 0]
+
+
+def _closed_box(v, f, s, x0, x1, y0, y1, z0, z1, slot):
+    """Append a closed box; each bound is a (scale, offset) pair, so it can follow w, d, h."""
+    b = len(v)
+    for z in (z0, z1):
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            v.append((x[0], x[1], y[0], y[1], z[0], z[1]))
+    lo, hi = [b, b + 1, b + 2, b + 3], [b + 4, b + 5, b + 6, b + 7]
+    f += [tuple(hi), (b + 3, b + 2, b + 1, b)] + _walls(lo, hi)
+    s += [slot] * 6
+
+
+def _arch_awning(p):
+    """A sloped canopy on four corner posts: posts are slot 0, the canopy slot 1."""
+    low, t, ps, ins = p.get("low", 0.75), p.get("thick", 0.12), p.get("post", 0.18), p.get("inset", 0.15)
+    v, f, s = [], [], []
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            cx, cy = (.5 * sx, -sx * (ins + ps / 2)), (.5 * sy, -sy * (ins + ps / 2))
+            top = (low, -t) if sy < 0 else (1, -t)
+            _closed_box(v, f, s, (cx[0], cx[1] - ps / 2), (cx[0], cx[1] + ps / 2),
+                        (cy[0], cy[1] - ps / 2), (cy[0], cy[1] + ps / 2), (0, 0), top, 0)
+    b = len(v)                                       # the canopy: a slab sloping up to the back
+    for dz in (-t, 0):
+        v += [(-.5, 0, -.5, 0, low, dz), (.5, 0, -.5, 0, low, dz), (.5, 0, .5, 0, 1, dz), (-.5, 0, .5, 0, 1, dz)]
+    lo, hi = [b, b + 1, b + 2, b + 3], [b + 4, b + 5, b + 6, b + 7]
+    f += [tuple(hi), (b + 3, b + 2, b + 1, b)] + _walls(lo, hi)
+    s += [1] * 6
+    return v, f, s
+
+
+def _arch_dock(p):
+    """A deck on two rows of piles: z0 is the piles' foot (the bed), h the deck's top above it.
+    The deck is slot 0, the piles slot 1."""
+    n, t, ps, ins = int(p.get("piles", 6)), p.get("deck", 0.5), p.get("pile", 0.35), p.get("inset", 0.3)
+    v, f, s = [], [], []
+    _closed_box(v, f, s, (-.5, 0), (.5, 0), (-.5, 0), (.5, 0), (1, -t), (1, 0), 0)
+    for i in range(n):
+        cx = -.5 + (i + .5) / n
+        for sy in (-1, 1):
+            cy = (.5 * sy, -sy * (ins + ps / 2))
+            _closed_box(v, f, s, (cx, -ps / 2), (cx, ps / 2), (cy[0], cy[1] - ps / 2),
+                        (cy[0], cy[1] + ps / 2), (0, 0), (1, -t), 1)
+    return v, f, s
+
+
+ARCHETYPES = {
+    "box": _arch_box, "pyramid": _arch_pyramid,
+    "pitched": lambda p: _gabled(p, False), "hipped": lambda p: _gabled(p, True),
+    "parapet": _arch_parapet, "courtyard": _arch_courtyard, "stepped": _arch_stepped,
+    "roundhouse": _arch_roundhouse, "leanto": _arch_leanto, "awning": _arch_awning,
+    "dock": _arch_dock,
+}
+
+
+def archetype(shape, params=None):
+    """(vertices, faces, slots) for a fill class's shape and params; KeyError for an unknown one."""
+    return ARCHETYPES[shape](params or {})
+# ── end archetypes ──────────────────────────────────────────────────────────────────────
 
 
 def die(code, msg):
@@ -98,6 +292,10 @@ with open(os.path.join(JOB, "spec.json"), encoding="utf-8") as _fh:
 _want = spec.get("kit", {}).get("version")
 if _want is not None and _want != KIT_VERSION:
     die(3, "job wants render kit v%s, this is v%d" % (_want, KIT_VERSION))
+for _c in (spec.get("fill") or {}).get("classes", []):
+    if _c.get("shape", "box") not in ARCHETYPES:
+        die(2, "fill class %r has an unknown shape %r (known: %s)"
+            % (_c.get("name"), _c.get("shape"), ", ".join(sorted(ARCHETYPES))))
 ONLY = [c.strip() for c in ARGS.get("cameras", "").split(",") if c.strip()]
 _unknown = sorted(set(ONLY) - {c["name"] for c in spec["cameras"]})
 if _unknown:
@@ -140,6 +338,9 @@ PALETTE = {
     "compound": ("#cdbf9f", 0.9), "sealed": ("#6f6c66", 0.7), "ruin": ("#5d5a4b", 0.85),
     "tent": ("#cbbd9a", 0.95), "garden": ("#5f7034", 0.95), "tree": ("#3f4f2a", 0.9),
     "farm": ("#bfae8a", 0.9),
+    # roofs (v2): straw-grey thatch, smoked hide, weathered timber shingle, sun-faded canopy
+    "thatch": ("#887a5c", 0.95), "hide": ("#7d6450", 0.9), "shingle": ("#5c4a38", 0.85),
+    "canopy": ("#c7b48a", 0.95), "wet_timber": ("#4a3c2a", 0.8),
     # metal sheathing for a hero edifice
     "silver": ("#d7dadc", 0.28), "gold": ("#d9ad4b", 0.25),
 }
@@ -405,27 +606,18 @@ if FL and FL["count"]:
         R = rows[cls == ci]
         if not len(R):
             continue
-        e, n, z0, hh, w, d, ax, ay = R.T
+        e, n, z0, hh, w, d, ax, ay = (c[:, None] for c in R.T)
         px, py = -ay, ax
-        corners = []
-        for sw, sd in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-            corners.append(np.stack([e + ax * sw * w / 2 + px * sd * d / 2,
-                                     n + ay * sw * w / 2 + py * sd * d / 2], -1))
         N = len(R)
-        if cdef["shape"] == "pyramid":
-            V = np.zeros((N, 5, 3), np.float32)
-            for k in range(4):
-                V[:, k, :2], V[:, k, 2] = corners[k], z0
-            V[:, 4, 0], V[:, 4, 1], V[:, 4, 2] = e, n, z0 + hh
-            faces = [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)]
-            nv_ = 5
-        else:
-            V = np.zeros((N, 8, 3), np.float32)
-            for k in range(4):
-                V[:, k, :2], V[:, k, 2] = corners[k], z0
-                V[:, k + 4, :2], V[:, k + 4, 2] = corners[k], z0 + hh
-            faces = [(4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
-            nv_ = 8
+        tv, faces, slots = archetype(cdef["shape"], cdef.get("params"))
+        TV = np.array(tv, np.float64)                  # (k, 6): sx ox sy oy sz oz
+        lx = TV[:, 0] * w + TV[:, 1]
+        ly = TV[:, 2] * d + TV[:, 3]
+        nv_ = len(tv)
+        V = np.empty((N, nv_, 3), np.float32)
+        V[..., 0] = e + ax * lx + px * ly
+        V[..., 1] = n + ay * lx + py * ly
+        V[..., 2] = z0 + TV[:, 4] * hh + TV[:, 5]
         base = (np.arange(N) * nv_)[:, None]
         loops = np.concatenate([np.array(f)[None, :] + base for f in faces], axis=1).ravel()
         sizes = np.tile([len(f) for f in faces], N)
@@ -444,7 +636,10 @@ if FL and FL["count"]:
         sf.data.foreach_set("value", np.ones(len(sizes), dtype=bool))
         o = link(bpy.data.objects.new("Fill — %s (%d)" % (cdef["name"], N), me), c_fillb,
                  mat(cdef["material"]))
-        tag(o, {"source": FL["source"], "generated": True, "count": N})
+        if 1 in slots:                                 # the roof (canopy, piles) material
+            me.materials.append(mat(cdef.get("material2", cdef["material"])))
+            me.polygons.foreach_set("material_index", np.tile(np.array(slots, np.int32), N))
+        tag(o, {"source": FL["source"], "generated": True, "count": N, "shape": cdef["shape"]})
 
 # ── the hero edifice (``hero``; ``temple`` is read as an older name for it) ───────────────
 TP = spec.get("hero") or spec.get("temple")
@@ -589,6 +784,9 @@ for c in spec["cameras"]:
     co.rotation_euler = d.to_track_quat("-Z", up).to_euler()
     if "ortho_scale" in c:
         co.rotation_euler = (0, 0, 0)
+    for k in ("eye_m", "serves", "why"):              # an eye-height camera: its height and what it serves
+        if k in c:
+            co[k] = c[k]
     cams.append(co)
 scene.camera = cams[0]
 
@@ -733,7 +931,8 @@ if RENDER:
             continue
         hide_for(cs)
         scene.camera = co
-        scene.render.stamp_note_text = co.name[4:]
+        scene.render.stamp_note_text = co.name[4:] + (
+            "  ·  eye %.1f m  ·  %s" % (cs["eye_m"], cs["serves"]) if "eye_m" in cs else "")
         path = os.path.join(OUT, "render_%s.png" % safe_name(co.name[4:]))
         scene.render.filepath = path
         bpy.ops.render.render(write_still=True)

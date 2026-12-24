@@ -63,7 +63,7 @@ Every refusal from the script prints one line starting `SITE_SCENE_ERROR <code>:
 
 ```json
 {
-  "status": "ok", "kit_version": 1, "blender": "4.2.3 LTS",
+  "status": "ok", "kit_version": 2, "blender": "4.2.3 LTS",
   "place": "example", "commit": "example",
   "engine": "CYCLES", "device": "GPU", "api": "CUDA", "gpus": ["NVIDIA GeForce GTX 1080 Ti"],
   "samples": 16, "resolution": [1280, 720],
@@ -95,6 +95,14 @@ place to start.
   machines with their GPUs and installed kit versions.
 
 ## Versions
+
+- **v2** adds building archetypes to the fill: pitched and hipped roofs, a flat roof behind a
+  parapet, a courtyard house, stepped tiers, a round house with a conical roof, a lean-to, an
+  awning on posts and a dock on piles, each with parameters and an optional second material
+  for its roof. See `fill` in [SPEC.md](SPEC.md).
+- **v1** had box and pyramid fill only. A v1 job runs on v2 unchanged once its `kit` version
+  is raised, since `box` and `pyramid` are still there; a job that names `"version": 1` is
+  refused by v2 (exit 3), as any version mismatch is.
 
 `KIT_VERSION` in the script and the `VERSION` file give the version, and releases are tagged
 `v<N>`. A job can name the version it was written for (`"kit": {"version": N}` in its spec). A

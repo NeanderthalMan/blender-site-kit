@@ -82,9 +82,32 @@ Many simple buildings in one mesh per class.
 |---|---|
 | `rows` | file of float32 rows, `stride` 8: `e n z0 h w d ax ay` (centre, base height, height, width along the axis, depth, unit axis) |
 | `classes_file` | file of one uint8 class index per row |
-| `classes` | `[{"name": ..., "shape": "box" or "pyramid", "material": ...}]` |
+| `classes` | `[{"name": ..., "shape": ..., "material": ..., "material2"?: ..., "params"?: {...}}]` |
 | `count` | number of rows (0 skips the fill) |
 | `source` | provenance string |
+
+A class's `shape` is one of the archetypes below; an unknown shape exits 2. Every archetype is
+fitted to its row: `w` along the axis, `d` across it, `h` from `z0` up to its highest point.
+`material2` (default: `material`) colours the faces listed for it. `params` are optional, and
+the defaults are given. A length "in m" stays the same whatever the row's size, and a share
+scales with it.
+
+| Shape | What it is | `material2` | `params` |
+|---|---|---|---|
+| `box` | a block, open underneath | the top | none |
+| `pyramid` | a square pyramid | none | none |
+| `pitched` | walls up to the eave, a gable roof whose ridge runs along `w` | the roof | `eave` 0.6 (the walls' share of `h`) |
+| `hipped` | walls up to the eave, a hip roof | the roof | `eave` 0.6; `ridge` 0.4 (the ridge's share of `w`) |
+| `parapet` | a flat roof sunk behind a parapet; the parapet's top is `h` | the roof | `thick` 0.4 m (wall); `parapet` 0.9 m (its height above the roof) |
+| `courtyard` | four ranges round an open court, flat roofs | the roofs | `wing` in m (one number, or `[along w, along d]`), or `court` `[0.5, 0.5]` (the court's share of `w` and `d`) |
+| `stepped` | tiers of equal height, each inset on every side | the treads and top | `steps` 3; `inset` 0.12 (share of `w` and `d` per tier and side); `front_only` false (step back from the front, the −`d` side, only) |
+| `roundhouse` | a round wall (an ellipse when `w` ≠ `d`) under a conical roof that overhangs it | the roof | `seg` 12 (sides); `eave` 0.45; `overhang` 0.6 m |
+| `leanto` | a shed roof, low at the front (−`d`) and high at the back | the roof | `low` 0.55 (the front wall's share of `h`) |
+| `awning` | a canopy on four corner posts, sloping up to the back | the canopy | `low` 0.75; `thick` 0.12 m; `post` 0.18 m; `inset` 0.15 m |
+| `dock` | a deck on two rows of piles: `z0` is the piles' foot, `h` the deck's top | the piles | `piles` 6 (per row); `deck` 0.5 m; `pile` 0.35 m; `inset` 0.3 m |
+
+Buildings are open underneath, so set `z0` a little below the ground on a slope. The awning and
+the dock are closed solids.
 
 ## hero
 
