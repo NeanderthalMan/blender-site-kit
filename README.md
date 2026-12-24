@@ -6,7 +6,7 @@ contains no scene of its own. Everything (terrain, walls, terraces, thousands of
 landmark, cameras, sun) comes from the job folder. A job is data, not code, which makes the
 script safe to run as a render service for jobs you didn't write.
 
-![The example job: from the sea, in plan, and up the street](example.jpg)
+![The example job: from the sea, in plan, up the street, and in the harbour](example.jpg)
 
 ## What you need
 
@@ -24,8 +24,9 @@ blender -b --factory-startup --python-exit-code 1 -P site_scene_blender.py -- \
     example --out example/render --engine CYCLES --samples 16
 ```
 
-That builds a hill town of 3,000 houses and renders three cameras plus a contact sheet into
-`example/render/`. It takes about a minute on a CPU.
+That builds a hill town of 3,000 houses with woods, reed beds, boats and drying racks around
+it, and renders four cameras plus a contact sheet into `example/render/`. It takes a minute or
+two on a CPU.
 
 Keep `-b` (no window), `--factory-startup` (ignores any Blender settings on the machine) and
 `--python-exit-code 1` (a script error becomes a non-zero exit instead of a silent 0).
@@ -63,18 +64,23 @@ Every refusal from the script prints one line starting `SITE_SCENE_ERROR <code>:
 
 ```json
 {
-  "status": "ok", "kit_version": 2, "blender": "4.2.3 LTS",
+  "status": "ok", "kit_version": 3, "blender": "4.2.3 LTS",
   "place": "example", "commit": "example",
   "engine": "CYCLES", "device": "GPU", "api": "CUDA", "gpus": ["NVIDIA GeForce GTX 1080 Ti"],
   "samples": 16, "resolution": [1280, 720],
   "blend": "example.blend",
-  "renders": ["render_from_the_sea.png", "render_plan.png", "render_up_the_street.png"],
+  "renders": ["render_from_the_sea.png", "render_plan.png", "render_up_the_street.png",
+              "render_the_harbour.png"],
   "contact_sheet": "contact_sheet.png",
+  "scatter": {"fir": 720, "oak": 480, "scrub": 250, "reeds": 160, "boat": 6,
+              "boat_drawn_up": 6, "rack": 24, "stone_stack": 12, "fire_pit": 10},
   "seconds": {"build": 3.1, "render": 48.0}
 }
 ```
 
 Paths are relative to `--out`. `contact_sheet` is null when the job doesn't ask for one.
+`scatter` gives the number of instances of each scatter kind, and is empty when the job has no
+scatter.
 
 ## Writing jobs
 
@@ -96,6 +102,10 @@ place to start.
 
 ## Versions
 
+- **v3** adds scatter layers: trees, scrub, reeds, hulls and yard clutter (racks, stacked stone,
+  fire pits), each kind one prototype instanced onto its points with Geometry Nodes, and each
+  layer switched on or off in the spec. See `scatter` in [SPEC.md](SPEC.md). A v2 job runs on
+  v3 unchanged once its `kit` version is raised.
 - **v2** adds building archetypes to the fill: pitched and hipped roofs, a flat roof behind a
   parapet, a courtyard house, stepped tiers, a round house with a conical roof, a lean-to, an
   awning on posts and a dock on piles, each with parameters and an optional second material

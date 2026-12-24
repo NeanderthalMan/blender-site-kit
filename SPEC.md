@@ -109,6 +109,39 @@ scales with it.
 Buildings are open underneath, so set `z0` a little below the ground on a slope. The awning and
 the dock are closed solids.
 
+## scatter
+
+Small things that are all alike: trees and scrub, reed beds, hulls, and yard clutter. The fill
+bakes every building into one mesh per class. A scatter kind instead builds one prototype and
+instances it onto its points with Geometry Nodes, so a hundred thousand trees cost the .blend a
+hundred thousand points, not a hundred thousand meshes. Added in kit v3.
+
+| Key | Meaning |
+|---|---|
+| `rows` | file of float32 rows, `stride` 8: `e n z w d h yaw roll` (where it stands, its length along its heading, its width, its height, the heading in radians anticlockwise from east, and a heel about its own length) |
+| `kinds_file` | file of one uint8 kind index per row |
+| `kinds` | `[{"name", "layer", "shape", "material", "material2"?, "params"?}]` |
+| `layers` | `{"trees": true, "reeds": true, "hulls": true, "clutter": true}`: a layer set to `false` is not built |
+| `count` | number of rows (0 skips the scatter) |
+| `source`, `band` | provenance strings, tagged on each scatter object |
+
+A kind's `shape` is any shape in the fill table above or one of the prototypes below; an unknown
+shape exits 2. A prototype is built once at 1 × 1 × 1 and each point scales it to its own `w`,
+`d` and `h`, so a prototype's `params` are shares only. Each layer is its own collection in the
+.blend and the prototypes are kept hidden in another. Every prototype is a closed solid.
+
+| Shape | What it is | `material2` | `params` |
+|---|---|---|---|
+| `conifer` | a trunk under stacked cones | the foliage | `tiers` 3; `crown` 0.15 (where the lowest tier starts, as a share of `h`); `taper` 0.22 (how much narrower each tier is); `trunk` 0.16; `seg` 8 |
+| `broadleaf` | a trunk under a rounded crown | the crown | `crown` 0.35; `flat` false (a wide low dome instead); `trunk` 0.14; `seg` 9 |
+| `palm` | a slim trunk and drooping fronds | the fronds | `fronds` 7 |
+| `shrub` | a low rounded bush | all of it | `seg` 8 |
+| `reeds` | a clump of thin stalks | none | `blades` 9 |
+| `hull` | a decked hull with a little sheer, its length along `w` | the deck | `mast` false (a mast amidships to `h`, the hull then `hull` 0.24 of `h`); `sheer` 0.2; `open` false (an open boat: a gunwale band over a sunk floor, no deck) |
+| `rack` | a drying rack: four posts, two rails, hides hanging between | the hides | none |
+| `stone_stack` | three courses of stacked stone | none | none |
+| `fire_pit` | a ring of hearth stones round a bed of ash | the ash | `ring` 0.3; `seg` 10 |
+
 ## hero
 
 One landmark built from parts (`temple` is accepted as an older name for this key).

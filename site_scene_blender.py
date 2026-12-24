@@ -3,7 +3,8 @@
     blender -b --factory-startup --python-exit-code 1 -P site_scene_blender.py -- JOB_DIR [options]
 
 Reads JOB_DIR/spec.json and the binary grids it names, builds the scene from nothing (terrain,
-swept walls, terraces, instanced fill, a hero edifice, footprints, points, cameras, sun), saves
+swept walls, terraces, the fill, instanced scatter layers, a hero edifice, footprints, points,
+cameras, sun), saves
 a .blend, renders one PNG per camera and, when the spec asks, a contact sheet. It owns no
 numbers: geometry, heights, camera positions, palette additions and the land colouring all
 arrive in the spec, whose format is SPEC.md. The built-in palette and land colours are defaults
@@ -42,7 +43,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-KIT_VERSION = 2
+KIT_VERSION = 3
 T0 = time.time()
 
 
@@ -225,13 +226,230 @@ def _arch_dock(p):
     return v, f, s
 
 
+# ── scatter prototypes (kit v3) ───────────────────────────────────────────────────────────
+# The small things a scatter layer instances: trees, reeds, hulls and yard clutter. Each is a
+# template like the buildings above, written in shares only (every offset 0), so one prototype
+# built at w = d = h = 1 serves every instance through the instance's own scale. All of them
+# are closed solids: slot 0 is the wood, stone or stalk, slot 1 the foliage, the deck, the
+# hanging hides or the ash.
+
+def _lathe(v, f, s, prof, n, slot, cap_foot=True):
+    """A closed solid of revolution about the footprint's centre. ``prof`` is [(r, z)], r a
+    share of the half-footprint (1 reaches the edge of w and d), from the foot up; a last r of
+    0 closes to an apex, otherwise the top is capped."""
+    cs = [(math.cos(2 * math.pi * k / n), math.sin(2 * math.pi * k / n)) for k in range(n)]
+    rings = []
+    for r, z in prof:
+        if r == 0:
+            v.append((0, 0, 0, 0, z, 0))
+            rings.append(len(v) - 1)
+        else:
+            rings.append(list(range(len(v), len(v) + n)))
+            v += [(.5 * r * c, 0, .5 * r * sn, 0, z, 0) for c, sn in cs]
+    if cap_foot and isinstance(rings[0], list):
+        f.append(tuple(reversed(rings[0])))
+        s.append(slot)
+    for lo, hi in zip(rings, rings[1:]):
+        for k in range(n):
+            j = (k + 1) % n
+            if isinstance(hi, int):
+                f.append((lo[k], lo[j], hi))
+            else:
+                f.append((lo[k], lo[j], hi[j], hi[k]))
+            s.append(slot)
+    if isinstance(rings[-1], list):
+        f.append(tuple(rings[-1]))
+        s.append(slot)
+
+
+def _tetra(v, f, s, pts, slot):
+    """A closed tetrahedron on four template points, wound outward whatever their order."""
+    b = len(v)
+    v += pts
+    p = [(q[0], q[2], q[4]) for q in pts]            # its shape at w = d = h = 1
+    a, c, d, e = p
+    u = [c[i] - a[i] for i in range(3)]
+    w = [d[i] - a[i] for i in range(3)]
+    x = [e[i] - a[i] for i in range(3)]
+    vol = (u[0] * (w[1] * x[2] - w[2] * x[1]) - u[1] * (w[0] * x[2] - w[2] * x[0])
+           + u[2] * (w[0] * x[1] - w[1] * x[0]))
+    tris = [(0, 2, 1), (0, 1, 3), (1, 2, 3), (0, 3, 2)] if vol > 0 else \
+           [(0, 1, 2), (0, 3, 1), (1, 3, 2), (0, 2, 3)]
+    f += [tuple(b + i for i in t) for t in tris]
+    s += [slot] * 4
+
+
+def _proto_conifer(p):
+    """A trunk under ``tiers`` stacked cones (spruce, fir, pine): the crown starts at ``crown``
+    of the height, each tier ``taper`` narrower than the one below."""
+    n, tiers, cb = int(p.get("seg", 8)), int(p.get("tiers", 3)), p.get("crown", 0.15)
+    taper, trunk = p.get("taper", 0.22), p.get("trunk", 0.16)
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(trunk, 0), (trunk, cb + 0.05)], 6, 0)
+    step = (1.0 - cb) / (tiers + 0.6)
+    for k in range(tiers):
+        zb = cb + k * step
+        _lathe(v, f, s, [(1.0 - taper * k, zb), (0, zb + 1.6 * step)], n, 1)
+    return v, f, s
+
+
+def _proto_broadleaf(p):
+    """A trunk under a rounded crown (oak, birch, fig, olive); ``flat`` spreads it into a wide
+    low dome (an olive, a stone pine, an acacia)."""
+    n, cb, trunk = int(p.get("seg", 12)), p.get("crown", 0.35), p.get("trunk", 0.14)
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(trunk, 0), (trunk * 0.8, cb + 0.08)], 6, 0)
+    q = 1.0 - cb
+    if p.get("flat"):
+        prof = [(0.55, cb), (1.0, cb + 0.45 * q), (0.75, cb + 0.85 * q), (0.3, 1.0)]
+    else:
+        prof = [(0.55, cb), (1.0, cb + 0.35 * q), (0.85, cb + 0.75 * q), (0, 1.0)]
+    _lathe(v, f, s, prof, n, 1)
+    return v, f, s
+
+
+def _proto_palm(p):
+    """A slim trunk and ``fronds`` drooping leaves, each a thin closed wedge."""
+    n = int(p.get("fronds", 7))
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(0.09, 0), (0.07, 0.9)], 6, 0)
+    for k in range(n):
+        a = 2 * math.pi * (k + 0.5) / n
+        c, sn = math.cos(a), math.sin(a)
+        pc, ps = -sn, c
+        top = (0, 0, 0, 0, 1.0, 0)
+        b1 = (.5 * (0.18 * c + 0.07 * pc), 0, .5 * (0.18 * sn + 0.07 * ps), 0, 0.93, 0)
+        b2 = (.5 * (0.18 * c - 0.07 * pc), 0, .5 * (0.18 * sn - 0.07 * ps), 0, 0.93, 0)
+        tip = (.5 * c, 0, .5 * sn, 0, 0.62, 0)
+        _tetra(v, f, s, [top, b1, b2, tip], 1)
+    return v, f, s
+
+
+def _proto_shrub(p):
+    """A low rounded bush (scrub, maquis, a sapling's crown on no visible stem)."""
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(0.75, 0), (1.0, 0.45), (0.6, 0.85), (0, 1.0)], int(p.get("seg", 8)), 1)
+    return v, f, s
+
+
+def _proto_reeds(p):
+    """A clump of ``blades`` thin stalks spread over the footprint by the golden angle, the
+    tallest reaching h; seed heads are not drawn."""
+    n = int(p.get("blades", 9))
+    v, f, s = [], [], []
+    for k in range(n):
+        r = 0.85 * math.sqrt((k + 0.5) / n)
+        a = k * 2.39996
+        cx, cy = .5 * r * math.cos(a), .5 * r * math.sin(a)
+        ht = 1.0 if k == 0 else 0.62 + 0.36 * ((k * 0.618) % 1.0)
+        lean = 0.12 * ((k * 0.382) % 1.0)
+        tw = 0.05
+        _tetra(v, f, s, [(cx - tw, 0, cy - tw, 0, 0, 0), (cx + tw, 0, cy - tw, 0, 0, 0),
+                         (cx, 0, cy + tw, 0, 0, 0),
+                         (cx + lean * math.cos(a), 0, cy + lean * math.sin(a), 0, ht, 0)], 0)
+    return v, f, s
+
+
+_HULL = [(0.5, 0.0), (0.33, 0.40), (0.05, 0.5), (-0.30, 0.44), (-0.5, 0.24)]   # bow → stern, +y side
+
+
+def _proto_hull(p):
+    """A planked hull, length along w and beam across d: a keel strip, a bilge and a gunwale
+    with a little sheer, decked over (slot 1). With ``open`` it is an open boat instead (hide
+    over a frame): a gunwale band and a floor sunk inside it. With ``mast`` the hull takes
+    ``hull`` of the height and a mast stands amidships to the top."""
+    hz = p.get("hull", 0.24) if p.get("mast") else 1.0
+    sheer = p.get("sheer", 0.2)
+    half = _HULL + [(x, -y) for x, y in reversed(_HULL[1:])]
+    v, f, s = [], [], []
+    rings = []
+    for (sx, sy, z) in ((0.86, 0.14, 0.0), (0.94, 0.78, 0.45), (1.0, 1.0, 1.0)):
+        rings.append(list(range(len(v), len(v) + len(half))))
+        for x, y in half:
+            zz = z if z < 1.0 else 1.0 - sheer * (1.0 - abs(x) / 0.5)
+            v.append((x * sx, 0, y * sy, 0, zz * hz, 0))
+    m = len(half)
+    f.append(tuple(reversed(rings[0])))
+    s.append(0)
+    for lo, hi in zip(rings, rings[1:]):
+        for k in range(m):
+            j = (k + 1) % m
+            f.append((lo[k], lo[j], hi[j], hi[k]))
+            s.append(0)
+    if p.get("open"):                                # a gunwale band, the inside, a sunk floor
+        g = rings[-1]
+        inner, floor = len(v), len(v) + m
+        for (sx, sy, z) in ((0.9, 0.8, None), (0.82, 0.64, 0.45)):
+            for k, (x, y) in enumerate(half):
+                zz = v[g[k]][4] if z is None else z * hz
+                v.append((x * sx, 0, y * sy, 0, zz, 0))
+        for k in range(m):
+            j = (k + 1) % m
+            f += [(g[k], g[j], inner + j, inner + k), (floor + j, floor + k, inner + k, inner + j)]
+            s += [0, 1]
+        f.append(tuple(range(floor, floor + m)))
+        s.append(1)
+    else:
+        f.append(tuple(rings[-1]))
+        s.append(1)
+    if p.get("mast"):
+        _closed_box(v, f, s, (-0.012, 0), (0.012, 0), (-0.04, 0), (0.04, 0),
+                    (hz * (1 - sheer), 0), (1, 0), 0)
+    return v, f, s
+
+
+def _proto_rack(p):
+    """A drying rack: four posts, two rails, and hides or split fish hanging between (slot 1)."""
+    v, f, s = [], [], []
+    for x in (-.45, .45):
+        for y in (-.3, .3):
+            _closed_box(v, f, s, (x - .03, 0), (x + .03, 0), (y - .06, 0), (y + .06, 0), (0, 0), (1, 0), 0)
+    for y in (-.3, .3):
+        _closed_box(v, f, s, (-.5, 0), (.5, 0), (y - .05, 0), (y + .05, 0), (.92, 0), (1, 0), 0)
+    for y in (-.3, .3):
+        _closed_box(v, f, s, (-.4, 0), (.4, 0), (y - .02, 0), (y + .02, 0), (.35, 0), (.9, 0), 1)
+    return v, f, s
+
+
+def _proto_stone_stack(p):
+    """Stacked stone: three courses, each smaller and set off-centre on the one below."""
+    v, f, s = [], [], []
+    for (x0, x1, y0, y1, z0, z1) in ((-.5, .5, -.5, .5, 0, .45), (-.36, .4, -.4, .3, .45, .78),
+                                     (-.2, .16, -.22, .18, .78, 1.0)):
+        _closed_box(v, f, s, (x0, 0), (x1, 0), (y0, 0), (y1, 0), (z0, 0), (z1, 0), 0)
+    return v, f, s
+
+
+def _proto_fire_pit(p):
+    """A ring of hearth stones (an annulus ``ring`` deep) round a bed of ash (slot 1)."""
+    n, ring = int(p.get("seg", 10)), p.get("ring", 0.3)
+    cs = [(math.cos(2 * math.pi * k / n), math.sin(2 * math.pi * k / n)) for k in range(n)]
+    v, f, s = [], [], []
+    for r, z in ((1, 0), (1, 1), (1 - ring, 1), (1 - ring, 0)):
+        v += [(.5 * r * c, 0, .5 * r * sn, 0, z, 0) for c, sn in cs]
+    ob, ot, it, ib = (list(range(k * n, (k + 1) * n)) for k in range(4))
+    for k in range(n):
+        j = (k + 1) % n
+        f += [(ob[k], ob[j], ot[j], ot[k]), (ot[k], ot[j], it[j], it[k]),
+              (it[k], it[j], ib[j], ib[k]), (ib[k], ib[j], ob[j], ob[k])]
+        s += [0, 0, 0, 0]
+    _lathe(v, f, s, [(1 - ring - 0.02, 0), (1 - ring - 0.02, 0.3)], n, 1)
+    return v, f, s
+
+
 ARCHETYPES = {
     "box": _arch_box, "pyramid": _arch_pyramid,
     "pitched": lambda p: _gabled(p, False), "hipped": lambda p: _gabled(p, True),
     "parapet": _arch_parapet, "courtyard": _arch_courtyard, "stepped": _arch_stepped,
     "roundhouse": _arch_roundhouse, "leanto": _arch_leanto, "awning": _arch_awning,
     "dock": _arch_dock,
+    # scatter prototypes (v3)
+    "conifer": _proto_conifer, "broadleaf": _proto_broadleaf, "palm": _proto_palm,
+    "shrub": _proto_shrub, "reeds": _proto_reeds, "hull": _proto_hull, "rack": _proto_rack,
+    "stone_stack": _proto_stone_stack, "fire_pit": _proto_fire_pit,
 }
+SCATTER_PROTOS = ("conifer", "broadleaf", "palm", "shrub", "reeds", "hull", "rack",
+                  "stone_stack", "fire_pit")
 
 
 def archetype(shape, params=None):
@@ -296,6 +514,10 @@ for _c in (spec.get("fill") or {}).get("classes", []):
     if _c.get("shape", "box") not in ARCHETYPES:
         die(2, "fill class %r has an unknown shape %r (known: %s)"
             % (_c.get("name"), _c.get("shape"), ", ".join(sorted(ARCHETYPES))))
+for _c in (spec.get("scatter") or {}).get("kinds", []):
+    if _c.get("shape") not in ARCHETYPES:
+        die(2, "scatter kind %r has an unknown shape %r (known: %s)"
+            % (_c.get("name"), _c.get("shape"), ", ".join(sorted(ARCHETYPES))))
 ONLY = [c.strip() for c in ARGS.get("cameras", "").split(",") if c.strip()]
 _unknown = sorted(set(ONLY) - {c["name"] for c in spec["cameras"]})
 if _unknown:
@@ -343,6 +565,16 @@ PALETTE = {
     "canopy": ("#c7b48a", 0.95), "wet_timber": ("#4a3c2a", 0.8),
     # metal sheathing for a hero edifice
     "silver": ("#d7dadc", 0.28), "gold": ("#d9ad4b", 0.25),
+    # scatter (v3): bark, foliage, reed, ash, a hull's deck. Fill is paler than the named
+    # materials, with one exception: foliage may be darker than that, but never below L* 26
+    # (conifer, the darkest), so a forest reads as a mass of green and not as a black wall,
+    # and a tree never outweighs the named stone it stands beside. Birch bark is the one pale
+    # trunk
+    "bark": ("#4f4336", 0.9), "conifer": ("#2f4131", 0.9), "pine": ("#3e5034", 0.9),
+    "broadleaf": ("#4d5c36", 0.9), "olive_leaf": ("#66704f", 0.9), "holm_leaf": ("#4f5745", 0.9),
+    "birch_bark": ("#b8b2a4", 0.85), "birch_leaf": ("#6f7c44", 0.9), "frond": ("#4b5a2e", 0.9),
+    "scrub": ("#59603f", 0.95), "reed": ("#80875a", 0.95), "ash": ("#9b968c", 0.95),
+    "deck": ("#8a7254", 0.85),
 }
 for _k, _v in spec.get("palette", {}).items():       # the place's own materials
     PALETTE[_k] = tuple(_v)
@@ -640,6 +872,84 @@ if FL and FL["count"]:
             me.materials.append(mat(cdef.get("material2", cdef["material"])))
             me.polygons.foreach_set("material_index", np.tile(np.array(slots, np.int32), N))
         tag(o, {"source": FL["source"], "generated": True, "count": N, "shape": cdef["shape"]})
+
+# ── scatter layers: one prototype per kind, instanced onto its points (kit v3) ────────────
+def proto_mesh(name, shape, params):
+    """A scatter prototype at w = d = h = 1 (its template's shares; offsets are not used)."""
+    tv, faces, slots = archetype(shape, params)
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([(sx + ox, sy + oy, sz + oz) for sx, ox, sy, oy, sz, oz in tv], [],
+                   [tuple(f) for f in faces])
+    me.update(calc_edges=True)
+    sf = me.attributes.new("sharp_face", "BOOLEAN", "FACE")
+    sf.data.foreach_set("value", np.ones(len(faces), dtype=bool))
+    return me, slots
+
+
+def scatter_group(name, proto):
+    """Instance on Points: ``proto`` on every point, rotated by its ``rot`` (Euler XYZ: roll,
+    0, yaw) and scaled by its ``scl`` (w, d, h). The instances are never realised, so the .blend
+    keeps one prototype and the points."""
+    ng = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    nd, ln = ng.nodes, ng.links
+    gi, go = nd.new("NodeGroupInput"), nd.new("NodeGroupOutput")
+    iop, oi = nd.new("GeometryNodeInstanceOnPoints"), nd.new("GeometryNodeObjectInfo")
+    oi.inputs["Object"].default_value = proto
+    attrs = []
+    for nm in ("rot", "scl"):
+        a = nd.new("GeometryNodeInputNamedAttribute")
+        a.data_type = "FLOAT_VECTOR"
+        a.inputs["Name"].default_value = nm
+        attrs.append(a)
+    ln.new(gi.outputs[0], iop.inputs["Points"])
+    ln.new(oi.outputs["Geometry"], iop.inputs["Instance"])
+    ln.new(attrs[0].outputs["Attribute"], iop.inputs["Rotation"])
+    ln.new(attrs[1].outputs["Attribute"], iop.inputs["Scale"])
+    ln.new(iop.outputs[0], go.inputs[0])
+    return ng
+
+
+SC = spec.get("scatter")
+SCATTER_COUNTS = {}
+if SC and SC.get("count"):
+    srows = np.fromfile(job_file(SC["rows"]), dtype=np.float32).reshape(-1, SC["stride"])
+    skind = np.fromfile(job_file(SC["kinds_file"]), dtype=np.uint8)
+    layers_on = SC.get("layers", {})
+    c_scatter = collection("Scatter — trees, reeds, hulls, clutter (generated, instanced)", root)
+    c_proto = collection("Scatter prototypes (not rendered)", c_scatter)
+    c_layer = {}
+    for ki, kd in enumerate(SC["kinds"]):
+        R = srows[skind == ki]
+        if not len(R) or layers_on.get(kd["layer"], True) is False:
+            continue
+        if kd["layer"] not in c_layer:
+            c_layer[kd["layer"]] = collection("Scatter: " + kd["layer"], c_scatter)
+        me, slots = proto_mesh("proto — " + kd["name"], kd["shape"], kd.get("params"))
+        po = link(bpy.data.objects.new("Proto — " + kd["name"], me), c_proto, mat(kd["material"]))
+        if 1 in slots:
+            me.materials.append(mat(kd.get("material2", kd["material"])))
+            me.polygons.foreach_set("material_index", np.array(slots, np.int32))
+        po.hide_render = po.hide_viewport = True
+        pts = bpy.data.meshes.new("points — " + kd["name"])
+        pts.vertices.add(len(R))
+        pts.vertices.foreach_set("co", np.ascontiguousarray(R[:, 0:3]).ravel())
+        rot = np.zeros((len(R), 3), np.float32)
+        rot[:, 0], rot[:, 2] = R[:, 7], R[:, 6]
+        a = pts.attributes.new("rot", "FLOAT_VECTOR", "POINT")
+        a.data.foreach_set("vector", rot.ravel())
+        a = pts.attributes.new("scl", "FLOAT_VECTOR", "POINT")
+        a.data.foreach_set("vector", np.ascontiguousarray(R[:, 3:6]).ravel())
+        o = bpy.data.objects.new("Scatter — %s (%d)" % (kd["name"], len(R)), pts)
+        c_layer[kd["layer"]].objects.link(o)
+        o.modifiers.new("instance " + kd["name"], "NODES").node_group = \
+            scatter_group("scatter — " + kd["name"], po)
+        tag(o, {"source": SC.get("source", ""), "generated": True, "count": len(R),
+                "layer": kd["layer"], "kind": kd["name"], "shape": kd["shape"],
+                "band": SC.get("band") or ""})
+        SCATTER_COUNTS[kd["name"]] = len(R)
+    print("scatter:", json.dumps(SCATTER_COUNTS), flush=True)
 
 # ── the hero edifice (``hero``; ``temple`` is read as an older name for it) ───────────────
 TP = spec.get("hero") or spec.get("temple")
@@ -950,7 +1260,7 @@ result = {"status": "ok", "kit_version": KIT_VERSION, "blender": bpy.app.version
           "samples": getattr(scene.cycles, "samples", None) if engine == "CYCLES" else None,
           "resolution": [scene.render.resolution_x, scene.render.resolution_y],
           "blend": _rel(blend), "renders": [_rel(p) for p in shots],
-          "contact_sheet": _rel(sheet) if sheet else None,
+          "contact_sheet": _rel(sheet) if sheet else None, "scatter": SCATTER_COUNTS,
           "seconds": {"build": round(T_BUILT - T0, 1), "render": round(time.time() - T_BUILT, 1)}}
 result.update(DEVICE)
 with open(os.path.join(OUT, "result.json"), "w", encoding="utf-8") as _fh:
