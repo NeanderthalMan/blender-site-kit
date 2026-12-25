@@ -142,6 +142,43 @@ shape exits 2. A prototype is built once at 1 × 1 × 1 and each point scales it
 | `stone_stack` | three courses of stacked stone | none | none |
 | `fire_pit` | a ring of hearth stones round a bed of ash | the ash | `ring` 0.3; `seg` 10 |
 
+## economy
+
+What a place's trades leave on the ground: worked land, tracks, work yards, people, beasts and
+smoke. Added in kit v5. Every part is optional.
+
+| Key | Meaning |
+|---|---|
+| `ground` | `[{"ring", "tones", "pattern", "mix", "axis"?, "strip_m"?, "band_m"?, "plot_m"?}]`: zones painted over the terrain's colouring, no new mesh. `ring` is `[[e, n], ...]`; `pattern` is `plain`, `plots` (a tone per `plot_m` square), `strips` (a tone per `strip_m` band across `axis`, a unit `[e, n]`) or `bands` (a tone per `band_m` of height); `mix` is how much of the zone's tone covers the land colour |
+| `tracks` | `[{"name", "mode", "ribbons": [{"material", "rows"}]}]`: each ribbon is a swept strip, `rows` as for `walls` (`[le, ln, re, rn, ztop, zbot]`), and the material `water` uses the sea's material |
+| `instances` | as `scatter` (`rows`, `kinds_file`, `stride` 8, `count`, `kinds`), and each kind also carries `show_m`: it is drawn only within that many metres of the camera that is rendering |
+| `layers` | `{"production": true, "port": true, "life": true, "wear": true, ...}`: a kind on a layer set to `false` is not built |
+| `source`, `manifest`, `results`, `problems` | provenance, tagged on each object or ignored by the script |
+
+The distance cut is made per camera: each instanced kind's Geometry Nodes group takes an `Eye`
+input, which the script sets to each camera's position before it renders that camera (and to
+the first camera's in the saved .blend). A material listed in the top-level `alpha` map
+(`{"smoke": 0.35}` by default) is see-through.
+
+The work-yard prototypes, built and instanced exactly like the scatter prototypes:
+
+| Shape | What it is | `material2` | `params` |
+|---|---|---|---|
+| `fence_run` | one fence panel along `w`: posts and two rails; a long fence is a row of panels | the rails | `posts` 2; `post` 0.04 |
+| `cargo_stack` | stacked goods | the top course of bales | `kind` bale, jar, ingot or basket; `nx` 3, `ny` 2 for jars and baskets |
+| `log_pile` | logs along `w`, stacked three, two, one | none | none |
+| `sledge` | two runners, a deck and a lashed load | the load | none |
+| `mound` | a heap: spoil, slag, a charcoal clamp, a midden | none | `seg` 10 |
+| `kiln` | a round body narrowing to an open flue: a kiln or a furnace | none | `seg` 12 |
+| `slipway` | a ramp rising along `w` from `low` of `h` | the top | `low` 0.1 |
+| `figure` | a standing person | the head | none |
+| `smoke` | a column widening as it rises | none | `seg` 10 |
+| `post` | a bollard, stump or marker post | none | `seg` 8 |
+| `sheerlegs` | two legs splayed along `w`, meeting at the top | none | none |
+| `beast` | a four-legged animal facing `+w` | a pack load | `pack` false |
+| `cart` | a two-wheeled cart facing `+w` | the load | none |
+| `scaffold` | corner poles, ledgers and plank decks | the decks | `levels` 3 |
+
 ## hero
 
 One landmark built from parts (`temple` is accepted as an older name for this key).

@@ -43,7 +43,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-KIT_VERSION = 4
+KIT_VERSION = 5
 T0 = time.time()
 
 
@@ -437,6 +437,214 @@ def _proto_fire_pit(p):
     return v, f, s
 
 
+# ── work-yard prototypes (kit v5) ─────────────────────────────────────────────────────────
+# The things a place's trades leave lying about: fences, stacked goods, log piles, sledges,
+# heaps, kilns, slipways, people, beasts, carts, scaffolding and smoke. Like the scatter
+# prototypes above they are written in shares only and instanced from the ``economy`` block.
+
+def _orient(v, f, s, f0):
+    """Turn the faces from index ``f0`` on outward if they enclose a negative volume at 1 x 1 x 1
+    (signed tetrahedra from the origin: valid for any closed surface)."""
+    p = [(q[0] + q[1], q[2] + q[3], q[4] + q[5]) for q in v]
+    vol = 0.0
+    for face in f[f0:]:
+        a = p[face[0]]
+        for k in range(1, len(face) - 1):
+            b, c = p[face[k]], p[face[k + 1]]
+            vol += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]))
+    if vol < 0:
+        f[f0:] = [tuple(reversed(face)) for face in f[f0:]]
+
+
+def _prism(v, f, s, ra, rb, slot):
+    """A closed prism between two rings of template points with the same count."""
+    b, n, f0 = len(v), len(ra), len(f)
+    v += ra + rb
+    f.append(tuple(range(b, b + n)))
+    f.append(tuple(range(b + 2 * n - 1, b + n - 1, -1)))
+    for k in range(n):
+        j = (k + 1) % n
+        f.append((b + k, b + n + k, b + n + j, b + j))
+    s += [slot] * (n + 2)
+    _orient(v, f, s, f0)
+
+
+def _lathe_at(v, f, s, prof, n, slot, cx, cy, rx, ry):
+    """``_lathe`` about (cx, cy) instead of the centre, its radii scaled by (rx, ry)."""
+    b = len(v)
+    _lathe(v, f, s, prof, n, slot)
+    v[b:] = [(cx + q[0] * rx, 0, cy + q[2] * ry, 0, q[4], 0) for q in v[b:]]
+
+
+def _octagon(n=8):
+    return [(math.cos(2 * math.pi * k / n), math.sin(2 * math.pi * k / n)) for k in range(n)]
+
+
+def _proto_fence_run(p):
+    """One fence panel along w: ``posts`` posts the full height, two rails between (slot 1).
+    A long fence is a row of panels, so a post stays a post at any length."""
+    n = max(2, int(p.get("posts", 2)))
+    pw = p.get("post", 0.04)
+    v, f, s = [], [], []
+    for i in range(n):
+        x = -.5 + pw + (1 - 2 * pw) * i / (n - 1)
+        _closed_box(v, f, s, (x - pw, 0), (x + pw, 0), (-.5, 0), (.5, 0), (0, 0), (1, 0), 0)
+    for z in (.35, .8):
+        _closed_box(v, f, s, (-.5, 0), (.5, 0), (-.25, 0), (.25, 0), (z, 0), (z + .1, 0), 1)
+    return v, f, s
+
+
+def _proto_cargo_stack(p):
+    """Goods stacked on the ground. ``kind``: bale (two courses of bales), jar (a grid of
+    jars), ingot (bars in crossed layers) or basket (a grid of round baskets)."""
+    kind = p.get("kind", "bale")
+    v, f, s = [], [], []
+    if kind in ("jar", "basket"):
+        nx, ny = int(p.get("nx", 3)), int(p.get("ny", 2))
+        prof = ([(.55, 0), (1, .35), (.8, .8), (.45, .88), (.5, 1)] if kind == "jar"
+                else [(.85, 0), (1, .75), (1, 1)])
+        for i in range(nx):
+            for j in range(ny):
+                _lathe_at(v, f, s, prof, 8, 0, -.5 + (i + .5) / nx, -.5 + (j + .5) / ny, 1.0 / nx, 1.0 / ny)
+    elif kind == "ingot":
+        for k in range(4):
+            for i in range(3):
+                c = -.5 + (i + .5) / 3
+                x, y = ((-.5, .5), (c - .12, c + .12)) if k % 2 == 0 else ((c - .12, c + .12), (-.5, .5))
+                _closed_box(v, f, s, (x[0], 0), (x[1], 0), (y[0], 0), (y[1], 0), (k / 4, 0), ((k + 1) / 4, 0), 0)
+    else:
+        for i in range(3):
+            for j in range(2):
+                _closed_box(v, f, s, (-.5 + i / 3 + .01, 0), (-.5 + (i + 1) / 3 - .01, 0),
+                            (-.5 + j / 2 + .01, 0), (-.5 + (j + 1) / 2 - .01, 0), (0, 0), (.5, 0), 0)
+        for i in range(2):
+            _closed_box(v, f, s, (-.34 + i / 3 + .01, 0), (-.34 + (i + 1) / 3 - .01, 0),
+                        (-.3, 0), (.3, 0), (.5, 0), (1, 0), 1)
+    return v, f, s
+
+
+def _proto_log_pile(p):
+    """Logs along w stacked three, two, one, each an eight-sided prism."""
+    rz = 1.0 / (2 + 2 * math.sqrt(3))
+    oc = _octagon()
+    v, f, s = [], [], []
+    for t in range(3):
+        cz = rz * (1 + t * math.sqrt(3))
+        for i in range(3 - t):
+            cy = (i - (2 - t) / 2) / 3
+            ring = [(cy + c / 6, cz + sn * rz) for c, sn in oc]
+            _prism(v, f, s, [(-.5, 0, y, 0, z, 0) for y, z in ring],
+                   [(.5, 0, y, 0, z, 0) for y, z in ring], 0)
+    return v, f, s
+
+
+def _proto_sledge(p):
+    """A sledge: two runners, a deck across them and a lashed load (slot 1)."""
+    v, f, s = [], [], []
+    for y0, y1 in ((-.45, -.33), (.33, .45)):
+        _closed_box(v, f, s, (-.5, 0), (.5, 0), (y0, 0), (y1, 0), (0, 0), (.25, 0), 0)
+    _closed_box(v, f, s, (-.42, 0), (.42, 0), (-.5, 0), (.5, 0), (.25, 0), (.4, 0), 0)
+    _closed_box(v, f, s, (-.35, 0), (.3, 0), (-.38, 0), (.38, 0), (.4, 0), (1, 0), 1)
+    return v, f, s
+
+
+def _proto_mound(p):
+    """A heap: spoil, slag, a charcoal clamp or a midden, told apart by material alone."""
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(1, 0), (.8, .45), (.42, .82), (0, 1)], int(p.get("seg", 10)), 0)
+    return v, f, s
+
+
+def _proto_kiln(p):
+    """A kiln or furnace: a round clay body narrowing to an open-topped flue."""
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(1, 0), (1, .5), (.75, .8), (.38, .92), (.38, 1)], int(p.get("seg", 12)), 0)
+    return v, f, s
+
+
+def _proto_slipway(p):
+    """A ramp rising along w from ``low`` of h at its foot to h; its top face is slot 1."""
+    lo = p.get("low", 0.1)
+    v = _ring(.5, 0, .5, 0, 0, 0)
+    v += [(-.5, 0, -.5, 0, lo, 0), (.5, 0, -.5, 0, 1, 0), (.5, 0, .5, 0, 1, 0), (-.5, 0, .5, 0, lo, 0)]
+    return v, [(4, 5, 6, 7), (3, 2, 1, 0)] + _walls([0, 1, 2, 3], [4, 5, 6, 7]), [1, 0, 0, 0, 0, 0]
+
+
+def _proto_figure(p):
+    """A standing person: a body (slot 0) and a head (slot 1)."""
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(.6, 0), (.75, .45), (1, .72), (.5, .8)], 8, 0)
+    _lathe(v, f, s, [(.35, .82), (.5, .9), (0, 1)], 8, 1)
+    return v, f, s
+
+
+def _proto_smoke(p):
+    """A column of smoke widening as it rises."""
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(.25, 0), (.55, .35), (.9, .7), (1, .88), (0, 1)], int(p.get("seg", 10)), 0)
+    return v, f, s
+
+
+def _proto_post(p):
+    """A bollard, a stump or a marker post."""
+    v, f, s = [], [], []
+    _lathe(v, f, s, [(1, 0), (1, .85), (.8, 1)], int(p.get("seg", 8)), 0)
+    return v, f, s
+
+
+def _proto_sheerlegs(p):
+    """Two legs splayed along w and meeting at the top, for lifting a mast or a stone."""
+    v, f, s = [], [], []
+    for x, xi in ((-.5, -.4), (.5, .4)):
+        _tetra(v, f, s, [(x, 0, 0, 0, 0, 0), (xi, 0, .12, 0, 0, 0), (xi, 0, -.12, 0, 0, 0),
+                         (0, 0, 0, 0, 1, 0)], 0)
+    return v, f, s
+
+
+def _proto_beast(p):
+    """A four-legged beast facing +w: body, neck and head, legs; with ``pack`` a load slung
+    across its back (slot 1)."""
+    v, f, s = [], [], []
+    _closed_box(v, f, s, (-.42, 0), (.28, 0), (-.3, 0), (.3, 0), (.42, 0), (.82, 0), 0)
+    _closed_box(v, f, s, (.28, 0), (.5, 0), (-.14, 0), (.14, 0), (.62, 0), (1, 0), 0)
+    for cx in (-.34, .2):
+        for y0, y1 in ((-.28, -.16), (.16, .28)):
+            _closed_box(v, f, s, (cx - .05, 0), (cx + .05, 0), (y0, 0), (y1, 0), (0, 0), (.42, 0), 0)
+    if p.get("pack"):
+        _closed_box(v, f, s, (-.3, 0), (.15, 0), (-.5, 0), (.5, 0), (.6, 0), (.9, 0), 1)
+    return v, f, s
+
+
+def _proto_cart(p):
+    """A two-wheeled cart facing +w: eight-sided wheels, a bed, shafts and a load (slot 1)."""
+    v, f, s = [], [], []
+    oc = _octagon()
+    for y0, y1 in ((-.5, -.4), (.4, .5)):
+        ring = [(.22 * c, .32 + .32 * sn) for c, sn in oc]
+        _prism(v, f, s, [(x, 0, y0, 0, z, 0) for x, z in ring], [(x, 0, y1, 0, z, 0) for x, z in ring], 0)
+    _closed_box(v, f, s, (-.45, 0), (.35, 0), (-.38, 0), (.38, 0), (.36, 0), (.52, 0), 0)
+    for y0, y1 in ((-.3, -.25), (.25, .3)):
+        _closed_box(v, f, s, (.35, 0), (.5, 0), (y0, 0), (y1, 0), (.42, 0), (.48, 0), 0)
+    _closed_box(v, f, s, (-.4, 0), (.3, 0), (-.33, 0), (.33, 0), (.52, 0), (1, 0), 1)
+    return v, f, s
+
+
+def _proto_scaffold(p):
+    """Poles at four corners, ledgers and a plank deck (slot 1) at each of ``levels``."""
+    lv = max(1, int(p.get("levels", 3)))
+    v, f, s = [], [], []
+    for x in (-.48, .48):
+        for y in (-.48, .48):
+            _closed_box(v, f, s, (x - .02, 0), (x + .02, 0), (y - .02, 0), (y + .02, 0), (0, 0), (1, 0), 0)
+    for k in range(1, lv + 1):
+        z = k / lv
+        for y in (-.48, .48):
+            _closed_box(v, f, s, (-.5, 0), (.5, 0), (y - .015, 0), (y + .015, 0), (z - .03, 0), (z, 0), 0)
+        _closed_box(v, f, s, (-.46, 0), (.46, 0), (-.3, 0), (.3, 0), (z - .06, 0), (z - .04, 0), 1)
+    return v, f, s
+
+
 ARCHETYPES = {
     "box": _arch_box, "pyramid": _arch_pyramid,
     "pitched": lambda p: _gabled(p, False), "hipped": lambda p: _gabled(p, True),
@@ -447,9 +655,16 @@ ARCHETYPES = {
     "conifer": _proto_conifer, "broadleaf": _proto_broadleaf, "palm": _proto_palm,
     "shrub": _proto_shrub, "reeds": _proto_reeds, "hull": _proto_hull, "rack": _proto_rack,
     "stone_stack": _proto_stone_stack, "fire_pit": _proto_fire_pit,
+    # work-yard prototypes (v5)
+    "fence_run": _proto_fence_run, "cargo_stack": _proto_cargo_stack, "log_pile": _proto_log_pile,
+    "sledge": _proto_sledge, "mound": _proto_mound, "kiln": _proto_kiln, "slipway": _proto_slipway,
+    "figure": _proto_figure, "smoke": _proto_smoke, "post": _proto_post, "sheerlegs": _proto_sheerlegs,
+    "beast": _proto_beast, "cart": _proto_cart, "scaffold": _proto_scaffold,
 }
 SCATTER_PROTOS = ("conifer", "broadleaf", "palm", "shrub", "reeds", "hull", "rack",
                   "stone_stack", "fire_pit")
+YARD_PROTOS = ("fence_run", "cargo_stack", "log_pile", "sledge", "mound", "kiln", "slipway",
+               "figure", "smoke", "post", "sheerlegs", "beast", "cart", "scaffold")
 
 
 def archetype(shape, params=None):
@@ -514,7 +729,8 @@ for _c in (spec.get("fill") or {}).get("classes", []):
     if _c.get("shape", "box") not in ARCHETYPES:
         die(2, "fill class %r has an unknown shape %r (known: %s)"
             % (_c.get("name"), _c.get("shape"), ", ".join(sorted(ARCHETYPES))))
-for _c in (spec.get("scatter") or {}).get("kinds", []):
+for _c in ((spec.get("scatter") or {}).get("kinds", [])
+           + ((spec.get("economy") or {}).get("instances") or {}).get("kinds", [])):
     if _c.get("shape") not in ARCHETYPES:
         die(2, "scatter kind %r has an unknown shape %r (known: %s)"
             % (_c.get("name"), _c.get("shape"), ", ".join(sorted(ARCHETYPES))))
@@ -575,7 +791,18 @@ PALETTE = {
     "birch_bark": ("#b8b2a4", 0.85), "birch_leaf": ("#6f7c44", 0.9), "frond": ("#4b5a2e", 0.9),
     "scrub": ("#59603f", 0.95), "reed": ("#80875a", 0.95), "ash": ("#9b968c", 0.95),
     "deck": ("#8a7254", 0.85),
+    # work yards (v5): tracks and their verges, ruts, spoil, slag, charcoal, middens, kiln
+    # clay, logs, nets, cloth and skin, hung linen, dye and tan liquor, chaff, and smoke
+    "track": ("#a29479", 0.95), "verge": ("#7f7a58", 0.95), "rut": ("#5f5445", 0.95),
+    "spoil": ("#8a8170", 0.95), "slag": ("#45403b", 0.8), "charcoal": ("#3f3b37", 0.95),
+    "midden": ("#6b5e48", 0.95), "waster": ("#a0705a", 0.9), "clay": ("#a4785a", 0.9),
+    "furnace": ("#7a5a48", 0.85), "log": ("#8b6a48", 0.85), "net": ("#7d7562", 0.95),
+    "cloth": ("#8a7a62", 0.95), "skin": ("#9c7a60", 0.8), "linen": ("#e2dccb", 0.95),
+    "dye": ("#5b3f5e", 0.3), "tan_liquor": ("#5a4630", 0.3), "chaff": ("#cdb980", 0.95),
+    "bale_cloth": ("#b19a72", 0.95), "smoke": ("#b9b6b0", 1.0),
 }
+ALPHA = {"smoke": 0.35}                                # see-through materials, by name
+ALPHA.update(spec.get("alpha", {}))
 for _k, _v in spec.get("palette", {}).items():       # the place's own materials
     PALETTE[_k] = tuple(_v)
 METALLIC = {"orichalcum": 0.8, "bronze": 0.8, "silver": 0.95, "gold": 0.95}
@@ -597,6 +824,15 @@ def mat(key):
     if key not in MATS:
         c, r = PALETTE[key]
         MATS[key] = principled(key, c, r, METALLIC.get(key, 0.0))
+        if key in ALPHA:                              # smoke: see-through in both engines
+            m = MATS[key]
+            m.node_tree.nodes["Principled BSDF"].inputs["Alpha"].default_value = ALPHA[key]
+            for attr, val in (("blend_method", "BLEND"), ("surface_render_method", "BLENDED")):
+                if hasattr(m, attr):
+                    try:
+                        setattr(m, attr, val)
+                    except TypeError:
+                        pass
     return MATS[key]
 
 
@@ -723,6 +959,48 @@ if SH["fields"]:
     land = np.where(fields[:, None], land * 0.45 + tones[hsh] * 0.55, land)
 land = land * (1 - steep) + cliff_rock * steep
 col[:, :3] = np.where(np.isin(Z.ravel(), SH["land_zones"])[:, None], land, col[:, :3])
+# ground use (v5): zones painted over the land colouring: fields, pasture, yards, salt pans
+EC = spec.get("economy") or {}
+
+
+def in_ring(px, py, ring):
+    """Even-odd point-in-polygon for arrays of points against one ring of [e, n]."""
+    hit = np.zeros(px.shape, bool)
+    n_ = len(ring)
+    for k in range(n_):
+        x1, y1 = ring[k]
+        x2, y2 = ring[(k + 1) % n_]
+        crosses = (y1 > py) != (y2 > py)
+        xs = (x2 - x1) * (py - y1) / ((y2 - y1) or 1e-12) + x1
+        hit ^= crosses & (px < xs)
+    return hit
+
+
+for g in EC.get("ground", []):
+    ring = np.array(g["ring"], np.float64)
+    px_, py_ = X.ravel(), Y.ravel()
+    box = ((px_ >= ring[:, 0].min()) & (px_ <= ring[:, 0].max())
+           & (py_ >= ring[:, 1].min()) & (py_ <= ring[:, 1].max()))
+    sel = np.flatnonzero(box)
+    if not len(sel):
+        continue
+    sel = sel[in_ring(px_[sel], py_[sel], g["ring"])]
+    if not len(sel):
+        continue
+    tones = np.array([hexc(c)[:3] for c in g["tones"]], np.float32)
+    pat = g.get("pattern", "plain")
+    if pat == "strips":
+        ax_, ay_ = g.get("axis", [1.0, 0.0])
+        idx = np.floor((px_[sel] * -ay_ + py_[sel] * ax_) / g.get("strip_m", 14.0)).astype(np.int64)
+    elif pat == "bands":
+        idx = np.floor(H.ravel()[sel] / g.get("band_m", 2.0)).astype(np.int64)
+    elif pat == "plots":
+        pm = g.get("plot_m", 40.0)
+        idx = (np.floor(px_[sel] / pm).astype(np.int64) * 73856093) ^ (np.floor(py_[sel] / pm).astype(np.int64) * 19349663)
+    else:
+        idx = np.zeros(len(sel), np.int64)
+    mix_ = g.get("mix", 0.7)
+    col[sel, :3] = col[sel, :3] * (1 - mix_) + tones[idx % len(tones)] * mix_
 attr = me.color_attributes.new("zone", "FLOAT_COLOR", "POINT")
 attr.data.foreach_set("color", col.ravel())
 tmat = bpy.data.materials.new("terrain")
@@ -951,6 +1229,103 @@ if SC and SC.get("count"):
         SCATTER_COUNTS[kd["name"]] = len(R)
     print("scatter:", json.dumps(SCATTER_COUNTS), flush=True)
 
+# ── the economy (v5): tracks, then work yards, people, beasts and smoke, instanced ────────
+def culled_group(name, proto, reach):
+    """Instance on Points like ``scatter_group``, but only the points within ``reach`` metres of
+    the group's ``Eye`` input, which the render loop sets to each camera's position in turn, so
+    a small thing far off is never drawn (distance discipline)."""
+    ng = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    eye = ng.interface.new_socket("Eye", in_out="INPUT", socket_type="NodeSocketVector")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    nd, ln = ng.nodes, ng.links
+    gi, go = nd.new("NodeGroupInput"), nd.new("NodeGroupOutput")
+    iop, oi = nd.new("GeometryNodeInstanceOnPoints"), nd.new("GeometryNodeObjectInfo")
+    oi.inputs["Object"].default_value = proto
+    attrs = []
+    for nm in ("rot", "scl"):
+        a = nd.new("GeometryNodeInputNamedAttribute")
+        a.data_type = "FLOAT_VECTOR"
+        a.inputs["Name"].default_value = nm
+        attrs.append(a)
+    pos = nd.new("GeometryNodeInputPosition")
+    dist = nd.new("ShaderNodeVectorMath")
+    dist.operation = "DISTANCE"
+    lt = nd.new("ShaderNodeMath")
+    lt.operation = "LESS_THAN"
+    lt.inputs[1].default_value = float(reach)
+    ln.new(pos.outputs[0], dist.inputs[0])
+    ln.new(gi.outputs[1], dist.inputs[1])
+    ln.new(dist.outputs["Value"], lt.inputs[0])
+    ln.new(gi.outputs[0], iop.inputs["Points"])
+    ln.new(lt.outputs[0], iop.inputs["Selection"])
+    ln.new(oi.outputs["Geometry"], iop.inputs["Instance"])
+    ln.new(attrs[0].outputs["Attribute"], iop.inputs["Rotation"])
+    ln.new(attrs[1].outputs["Attribute"], iop.inputs["Scale"])
+    ln.new(iop.outputs[0], go.inputs[0])
+    return ng, eye.identifier
+
+
+ECON_COUNTS, ECON_EYES = {}, []                        # (modifier, socket id) per culled kind
+if EC:
+    c_econ = collection("Economy — tracks, work yards, people, smoke (generated)", root)
+    c_tracks = collection("Economy: tracks", c_econ)
+    for ti, t in enumerate(EC.get("tracks", [])):
+        for ri, rb in enumerate(t.get("ribbons", [])):
+            if len(rb["rows"]) < 2:
+                continue
+            o = sweep_mesh("Track %d.%d — %s" % (ti, ri, t["name"]), rb["rows"])
+            link(o, c_tracks, wm if rb["material"] == "water" else mat(rb["material"]))
+            tag(o, {"source": EC.get("source", ""), "generated": True, "mode": t["mode"],
+                    "length_m": t.get("length_m", 0.0)})
+    EI = EC.get("instances") or {}
+    if EI.get("count"):
+        erows = np.fromfile(job_file(EI["rows"]), dtype=np.float32).reshape(-1, EI["stride"])
+        ekind = np.fromfile(job_file(EI["kinds_file"]), dtype=np.uint8)
+        layers_on = EC.get("layers", {})
+        c_eproto = collection("Economy prototypes (not rendered)", c_econ)
+        c_elayer = {}
+        for ki, kd in enumerate(EI["kinds"]):
+            R = erows[ekind == ki]
+            if not len(R) or layers_on.get(kd["layer"], True) is False:
+                continue
+            if kd["layer"] not in c_elayer:
+                c_elayer[kd["layer"]] = collection("Economy: " + kd["layer"], c_econ)
+            me, slots = proto_mesh("eproto — " + kd["name"], kd["shape"], kd.get("params"))
+            po = link(bpy.data.objects.new("EProto — " + kd["name"], me), c_eproto, mat(kd["material"]))
+            if 1 in slots:
+                me.materials.append(mat(kd.get("material2", kd["material"])))
+                me.polygons.foreach_set("material_index", np.array(slots, np.int32))
+            po.hide_render = po.hide_viewport = True
+            pts = bpy.data.meshes.new("epoints — " + kd["name"])
+            pts.vertices.add(len(R))
+            pts.vertices.foreach_set("co", np.ascontiguousarray(R[:, 0:3]).ravel())
+            rot = np.zeros((len(R), 3), np.float32)
+            rot[:, 0], rot[:, 2] = R[:, 7], R[:, 6]
+            a = pts.attributes.new("rot", "FLOAT_VECTOR", "POINT")
+            a.data.foreach_set("vector", rot.ravel())
+            a = pts.attributes.new("scl", "FLOAT_VECTOR", "POINT")
+            a.data.foreach_set("vector", np.ascontiguousarray(R[:, 3:6]).ravel())
+            o = bpy.data.objects.new("Economy — %s (%d)" % (kd["name"], len(R)), pts)
+            c_elayer[kd["layer"]].objects.link(o)
+            md = o.modifiers.new("instance " + kd["name"], "NODES")
+            ng, sock = culled_group("economy — " + kd["name"], po, kd.get("show_m", 1e9))
+            md.node_group = ng
+            ECON_EYES.append((md, sock))
+            tag(o, {"source": EC.get("source", ""), "generated": True, "count": len(R),
+                    "layer": kd["layer"], "kind": kd["name"], "shape": kd["shape"],
+                    "show_m": kd.get("show_m", 0)})
+            ECON_COUNTS[kd["name"]] = len(R)
+    print("economy:", json.dumps(ECON_COUNTS), flush=True)
+
+
+def set_eye(loc):
+    """Point every culled economy kind at the camera about to render."""
+    for md, sock in ECON_EYES:
+        md[sock] = tuple(loc)
+        md.id_data.update_tag()
+
+
 # ── the hero edifice (``hero``; ``temple`` is read as an older name for it) ───────────────
 TP = spec.get("hero") or spec.get("temple")
 if TP:
@@ -1099,6 +1474,7 @@ for c in spec["cameras"]:
             co[k] = c[k]
     cams.append(co)
 scene.camera = cams[0]
+set_eye(cams[0].location)                             # the saved .blend culls from the first camera
 
 
 # ── provenance ─────────────────────────────────────────────────────────────────────────
@@ -1247,6 +1623,7 @@ if RENDER:
             continue
         hide_for(cs)
         scene.camera = co
+        set_eye(co.location)
         scene.render.stamp_note_text = co.name[4:] + (
             "  ·  eye %.1f m  ·  %s" % (cs["eye_m"], cs["serves"]) if "eye_m" in cs else "")
         path = os.path.join(OUT, "render_%s.png" % safe_name(co.name[4:]))
@@ -1267,6 +1644,7 @@ result = {"status": "ok", "kit_version": KIT_VERSION, "blender": bpy.app.version
           "resolution": [scene.render.resolution_x, scene.render.resolution_y],
           "blend": _rel(blend), "renders": [_rel(p) for p in shots],
           "contact_sheet": _rel(sheet) if sheet else None, "scatter": SCATTER_COUNTS,
+          "economy": ECON_COUNTS,
           "seconds": {"build": round(T_BUILT - T0, 1), "render": round(time.time() - T_BUILT, 1)}}
 result.update(DEVICE)
 with open(os.path.join(OUT, "result.json"), "w", encoding="utf-8") as _fh:

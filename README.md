@@ -99,6 +99,8 @@ place to start.
 - A useful API is small: submit (job zip plus options), status (with the exit code), log, list
   and download outputs (`result.json` already lists them), cancel, delete, and a list of
   machines with their GPUs and installed kit versions.
+- [FARM.md](FARM.md) describes the render farm we propose to run the kit on: the pieces, the
+  API, how jobs are matched to GPUs, and the render, benchmark and upgrade workflows.
 
 ## Versions
 
